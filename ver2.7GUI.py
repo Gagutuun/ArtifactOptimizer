@@ -1,7 +1,7 @@
 import json
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from itertools import combinations_with_replacement
+from itertools import combinations_with_replacement, combinations
 from collections import defaultdict
 from tqdm import tqdm
 import os
@@ -18,6 +18,9 @@ except ImportError:
 
 # Глобальная переменная для счетчика поисков
 search_counter = 0
+
+# Глобальный кэш для контрартефактов
+counterartifact_cache = {}
 
 # Функция для логирования
 def log_search(stage, data, search_number):
@@ -581,20 +584,42 @@ def get_counterartifacts_for_debuffs(all_artifacts, debuffs_to_mitigate):
 def find_counterartifact_for_debuff(container, all_artifacts, debuffs_to_mitigate):
     """
     Находит контрартефакт, который компенсирует избыточные дебаффы.
+    Оптимизированная версия с кэшированием.
     """
+    start_time = time.time()
+    
+    # Создаем ключ для кэша
+    cache_key = tuple(sorted(debuffs_to_mitigate.items()))
+    
+    # Проверяем кэш
+    if cache_key in counterartifact_cache:
+        print(f"[DEBUG] Найден в кэше контрартефакт для {len(debuffs_to_mitigate)} дебаффов")
+        cache_time = time.time() - start_time
+        print(f"[DEBUG] Время поиска в кэше: {cache_time:.6f} сек")
+        return counterartifact_cache[cache_key]
+    
     # Получаем список контрартефактов для дебаффов сборки
+    get_start = time.time()
     counterartifacts = get_counterartifacts_for_debuffs(all_artifacts, debuffs_to_mitigate)
+    get_time = time.time() - get_start
+    print(f"[DEBUG] Получение списка контрартефактов: {get_time:.6f} сек, найдено: {len(counterartifacts)}")
 
-    # Сначала проверяем артефакты с флагом is_counterartifact=True
-    counterartifacts.sort(key=lambda x: (not x.is_counterartifact, x.quality, x.potential))
-
-    # Открытие файла для записи
-    with open('output.txt', 'w', encoding='utf-8') as file:
-        # Запись каждого элемента в файл
-        for artifact in counterartifacts:
-            file.write(f"{artifact}\n")  # Предполагается, что у объекта есть метод __str__
+    # Сортируем по приоритету: сначала контрартефакты, затем по качеству и потенциалу
+    sort_start = time.time()
+    counterartifacts.sort(key=lambda x: (not x.is_counterartifact, -x.quality, -x.potential))
+    sort_time = time.time() - sort_start
+    print(f"[DEBUG] Сортировка контрартефактов: {sort_time:.6f} сек")
+    
+    # Удаляем ненужную запись в файл
+    # with open('output.txt', 'w', encoding='utf-8') as file:
+    #     for artifact in counterartifacts:
+    #         file.write(f"{artifact}\n")
     
     # Перебираем контрартефакты и ищем подходящий
+    search_start = time.time()
+    best_artifact = None
+    best_score = float('inf')
+    
     for art in counterartifacts:
         if art.is_counterartifact:
             # Для контрартефактов используем их исходные значения качества и потенциала
@@ -602,25 +627,34 @@ def find_counterartifact_for_debuff(container, all_artifacts, debuffs_to_mitigat
                 art.name,
                 art.base_buffs,
                 art.debuffs,
-                art.quality,  # Используем исходное качество
-                art.potential,  # Используем исходный потенциал
+                art.quality,
+                art.potential,
                 art.additional_features,
                 is_user_artifact=art.is_user_artifact,
                 is_counterartifact=art.is_counterartifact
             )
             tb = test_a.calculate_buffs()
             good = True
+            total_compensation = 0
             for needed_db, needed_val in debuffs_to_mitigate.items():
                 actual = tb.get(needed_db, 0)
-                if not (actual < 0 and abs(actual) >= needed_val):
+                if actual < 0 and abs(actual) >= needed_val:
+                    total_compensation += abs(actual)
+                else:
                     good = False
                     break
+            
             if good:
-                return test_a
+                # Выбираем артефакт с лучшим соотношением компенсации
+                score = art.quality + art.potential * 2  # Простая эвристика
+                if score < best_score:
+                    best_score = score
+                    best_artifact = test_a
         else:
-            # Для не контрартефактов перебираем качество и потенциал
-            for q in range(100, 151):
-                for p in range(0, 16, 5):
+            # Для не контрартефактов используем оптимизированный перебор
+            # Начинаем с максимальных значений для быстрого поиска
+            for q in range(150, 99, -1):  # Обратный порядок
+                for p in range(15, -1, -5):  # Обратный порядок
                     test_a = Artifact(
                         art.name,
                         art.base_buffs,
@@ -633,15 +667,37 @@ def find_counterartifact_for_debuff(container, all_artifacts, debuffs_to_mitigat
                     )
                     tb = test_a.calculate_buffs()
                     good = True
+                    total_compensation = 0
                     for needed_db, needed_val in debuffs_to_mitigate.items():
                         actual = tb.get(needed_db, 0)
-                        if not (actual < 0 and abs(actual) >= needed_val):
+                        if actual < 0 and abs(actual) >= needed_val:
+                            total_compensation += abs(actual)
+                        else:
                             good = False
                             break
+                    
                     if good:
-                        return test_a
-
-    return None
+                        # Выбираем артефакт с лучшим соотношением компенсации
+                        score = q + p * 2  # Простая эвристика
+                        if score < best_score:
+                            best_score = score
+                            best_artifact = test_a
+                        break  # Нашли подходящий артефакт, переходим к следующему
+    
+    search_time = time.time() - search_start
+    print(f"[DEBUG] Поиск контрартефакта: {search_time:.6f} сек")
+    
+    # Сохраняем результат в кэш
+    if best_artifact:
+        counterartifact_cache[cache_key] = best_artifact
+        print(f"[DEBUG] Контрартефакт найден и сохранен в кэш")
+    else:
+        counterartifact_cache[cache_key] = None
+        print(f"[DEBUG] Контрартефакт не найден, сохранен None в кэш")
+    
+    total_time = time.time() - start_time
+    print(f"[DEBUG] Общее время find_counterartifact_for_debuff: {total_time:.6f} сек")
+    return best_artifact
 
 def find_optimal_combination_with_counterartifact(
     artifacts,
@@ -733,19 +789,29 @@ def find_optimal_combination_with_counterartifact(
                         to_mitigate[db] = needed
                 
                 if to_mitigate:
-                    cache_key = tuple(sorted(to_mitigate.keys()))
-                    if cache_key not in counterartifacts_cache:
-                        counterartifacts_cache[cache_key] = [
-                            art for art in artifacts 
-                            if any(d in art.base_buffs and art.base_buffs[d] < 0 for d in to_mitigate)
-                        ]
-                    
-                    cnt = find_counterartifact_for_debuff(c, counterartifacts_cache[cache_key], to_mitigate)
-                    if cnt and len(c.artifacts) < max_slots:
-                        c.add_artifact(cnt)
-                        if check_debuff_limits(c, max_allowed_debuffs):
-                            final_valid.append(c)
-                            found_valid = True
+                    # Быстрая проверка возможности компенсации
+                    fast_check_start = time.time()
+                    if can_mitigate_debuffs_fast(artifacts, to_mitigate):
+                        fast_check_time = time.time() - fast_check_start
+                        print(f"[DEBUG] Быстрая проверка компенсации: {fast_check_time:.6f} сек (возможно)")
+                        
+                        cache_key = tuple(sorted(to_mitigate.keys()))
+                        if cache_key not in counterartifacts_cache:
+                            counterartifacts_cache[cache_key] = [
+                                art for art in artifacts 
+                                if any(d in art.base_buffs and art.base_buffs[d] < 0 for d in to_mitigate)
+                            ]
+                        
+                        cnt = find_counterartifact_for_debuff(c, counterartifacts_cache[cache_key], to_mitigate)
+                        if cnt and len(c.artifacts) < max_slots:
+                            c.add_artifact(cnt)
+                            if check_debuff_limits(c, max_allowed_debuffs):
+                                final_valid.append(c)
+                                found_valid = True
+                    else:
+                        fast_check_time = time.time() - fast_check_start
+                        print(f"[DEBUG] Быстрая проверка компенсации: {fast_check_time:.6f} сек (невозможно)")
+                        # Пропускаем детальный поиск, так как компенсация невозможна
                 
                 counterartifact_search_time += time.time() - counter_start
         
@@ -1511,6 +1577,16 @@ class ArtifactOptimizerApp:
         ui_time = time.time() - ui_start
         print(f"[DEBUG] Очистка UI: {ui_time:.3f} сек")
 
+        # Предварительное кэширование контрартефактов (если кэш пуст)
+        if not counterartifact_cache:
+            print("[DEBUG] Кэш контрартефактов пуст, начинаем предварительное кэширование...")
+            cache_start = time.time()
+            cached_count = prepare_counterartifact_cache(combined_artifacts, max_allowed_debuffs)
+            cache_time = time.time() - cache_start
+            print(f"[DEBUG] Предварительное кэширование завершено: {cache_time:.3f} сек")
+        else:
+            print(f"[DEBUG] Кэш контрартефактов уже содержит {len(counterartifact_cache)} записей")
+
         # Стандартный алгоритм
         print("Используется стандартный алгоритм...")
         algorithm_start = time.time()
@@ -2011,6 +2087,75 @@ class ArtifactOptimizerApp:
                     buffs[param] = value
         
         return buffs
+
+def prepare_counterartifact_cache(all_artifacts, max_allowed_debuffs):
+    """
+    Предварительно подготавливает кэш контрартефактов для всех возможных комбинаций дебаффов.
+    Это значительно ускорит поиск контрартефактов во время основного алгоритма.
+    """
+    start_time = time.time()
+    print(f"[DEBUG] Начало подготовки кэша контрартефактов: {time.strftime('%H:%M:%S')}")
+    
+    # Получаем все возможные дебаффы
+    all_debuffs = set()
+    for art in all_artifacts:
+        all_debuffs.update(art.base_buffs.keys())
+    
+    # Фильтруем только те дебаффы, которые есть в max_allowed_debuffs
+    relevant_debuffs = [db for db in all_debuffs if db in max_allowed_debuffs]
+    print(f"[DEBUG] Релевантные дебаффы для кэширования: {relevant_debuffs}")
+    
+    # Генерируем все возможные комбинации дебаффов (до 3 дебаффов одновременно)
+    cache_combinations = []
+    for i in range(1, min(4, len(relevant_debuffs) + 1)):
+        for combo in combinations(relevant_debuffs, i):
+            # Генерируем несколько вариантов значений для каждого дебаффа
+            debuff_values = {}
+            for db in combo:
+                limit = max_allowed_debuffs[db]
+                # Генерируем значения от 50% до 200% от лимита
+                for multiplier in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]:
+                    value = limit * multiplier
+                    debuff_values[db] = value
+                    cache_combinations.append(debuff_values.copy())
+                    debuff_values.clear()
+    
+    print(f"[DEBUG] Создано {len(cache_combinations)} комбинаций для кэширования")
+    
+    # Предварительно находим контрартефакты для каждой комбинации
+    cached_count = 0
+    for i, debuff_combo in enumerate(cache_combinations):
+        if i % 100 == 0:  # Показываем прогресс каждые 100 комбинаций
+            print(f"[DEBUG] Кэширование: {i}/{len(cache_combinations)} ({i/len(cache_combinations)*100:.1f}%)")
+        
+        # Создаем фиктивный контейнер для вызова функции
+        dummy_container = Container("dummy", 1, 0)
+        
+        # Ищем контрартефакт для этой комбинации
+        counterartifact = find_counterartifact_for_debuff(dummy_container, all_artifacts, debuff_combo)
+        if counterartifact:
+            cached_count += 1
+    
+    total_time = time.time() - start_time
+    print(f"[DEBUG] Кэширование завершено: {cached_count} контрартефактов найдено за {total_time:.3f} сек")
+    print(f"[DEBUG] Размер кэша: {len(counterartifact_cache)} записей")
+    
+    return cached_count
+
+def can_mitigate_debuffs_fast(artifacts, debuffs_to_mitigate):
+    """
+    Быстрая проверка возможности компенсации дебаффов без создания объектов Artifact.
+    Возвращает True, если есть хотя бы один артефакт, который может компенсировать дебаффы.
+    """
+    for art in artifacts:
+        # Проверяем базовые баффы артефакта
+        for debuff, needed_value in debuffs_to_mitigate.items():
+            if debuff in art.base_buffs and art.base_buffs[debuff] < 0:
+                # Быстрая оценка компенсации (без учета качества и потенциала)
+                base_compensation = abs(art.base_buffs[debuff])
+                if base_compensation >= needed_value * 0.5:  # Консервативная оценка
+                    return True
+    return False
 
 # Точка входа
 if __name__ == "__main__":
