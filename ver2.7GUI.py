@@ -6,6 +6,7 @@ from collections import defaultdict
 from tqdm import tqdm
 import os
 import math
+import time
 
 # Импортируем загрузчик данных STALCRAFT
 try:
@@ -251,12 +252,19 @@ def load_artifacts(filepath):
     return [Artifact(**d, is_user_artifact=False) for d in data]
 
 def find_artifacts_by_buffs(artifacts, required_buffs, max_buffs):
+    start_time = time.time()
+    print(f"[DEBUG] Начало find_artifacts_by_buffs: {time.strftime('%H:%M:%S')}")
+    
     bset = set(required_buffs.keys()).union(set(max_buffs))
+    print(f"[DEBUG] Ищем артефакты с баффами: {bset}")
 
     def has_req(artifact, bset):
         return any(bb in artifact.base_buffs for bb in bset)
 
+    filter_start = time.time()
     matched = [a for a in artifacts if has_req(a, bset)]
+    filter_time = time.time() - filter_start
+    print(f"[DEBUG] Фильтрация артефактов: {filter_time:.3f} сек, найдено: {len(matched)}")
 
     def sort_arts(arts, bset):
         def sk(a):
@@ -266,25 +274,43 @@ def find_artifacts_by_buffs(artifacts, required_buffs, max_buffs):
             return -cnt, -val
         return sorted(arts, key=sk)
 
+    sort_start = time.time()
     sorted_m = sort_arts(matched, bset)
+    sort_time = time.time() - sort_start
+    print(f"[DEBUG] Сортировка артефактов: {sort_time:.3f} сек")
+    
+    total_time = time.time() - start_time
+    print(f"[DEBUG] Общее время find_artifacts_by_buffs: {total_time:.3f} сек")
     return sorted_m
 
 def calculate_total_buffs(arts):
+    start_time = time.time()
     tb = defaultdict(float)
     for a in arts:
         for k, v in a.calculate_buffs().items():
             tb[k] += v
+    
+    total_time = time.time() - start_time
+    if total_time > 0.001:  # Показываем только если время больше 1мс
+        print(f"[DEBUG] calculate_total_buffs для {len(arts)} артефактов: {total_time:.6f} сек")
     return tb
 
 def meets_required_buffs_with_tolerance(total_buffs, required_buffs, tolerance=0.02):
+    start_time = time.time()
     for buff, req in required_buffs.items():
         if req == '*':
             if buff not in total_buffs:
+                total_time = time.time() - start_time
+                if total_time > 0.001:  # Показываем только если время больше 1мс
+                    print(f"[DEBUG] meets_required_buffs_with_tolerance: {total_time:.6f} сек (не прошло)")
                 return False
         elif isinstance(req, str) and req.startswith('>'):
             try:
                 need = float(req[1:])
                 if total_buffs.get(buff, 0) < need:
+                    total_time = time.time() - start_time
+                    if total_time > 0.001:  # Показываем только если время больше 1мс
+                        print(f"[DEBUG] meets_required_buffs_with_tolerance: {total_time:.6f} сек (не прошло)")
                     return False
             except ValueError:
                 raise ValueError(f"Invalid value for buff {buff}: {req}")
@@ -293,9 +319,16 @@ def meets_required_buffs_with_tolerance(total_buffs, required_buffs, tolerance=0
                 val = float(req)
                 actual = total_buffs.get(buff, 0)
                 if not (val * (1 - tolerance) <= actual <= val * (1 + tolerance)):
+                    total_time = time.time() - start_time
+                    if total_time > 0.001:  # Показываем только если время больше 1мс
+                        print(f"[DEBUG] meets_required_buffs_with_tolerance: {total_time:.6f} сек (не прошло)")
                     return False
             except ValueError:
                 raise ValueError(f"Invalid value for buff {buff}: {req}")
+    
+    total_time = time.time() - start_time
+    if total_time > 0.001:  # Показываем только если время больше 1мс
+        print(f"[DEBUG] meets_required_buffs_with_tolerance: {total_time:.6f} сек (прошло)")
     return True
 
 def check_and_log(combo, params_list, optimal_combinations, required_buffs):
@@ -346,26 +379,44 @@ def optimize_artifact_combinations(
     max_buffs,  # Новый параметр
     iteration_limit=5000000
 ):
+    start_time = time.time()
+    print(f"[DEBUG] Начало optimize_artifact_combinations: {time.strftime('%H:%M:%S')}")
+    
     global search_counter
     search_counter += 1
     log_file = f"search_{search_counter}.txt"
     
+    # Измеряем время создания комбинаций
+    combo_start = time.time()
     combos = combinations_with_replacement(artifacts, max_slots)
+    combo_time = time.time() - combo_start
+    print(f"[DEBUG] Создание комбинаций: {combo_time:.3f} сек")
+    
     total_comb = 0
     optimal_combinations = []
     iteration_counter = 0
 
     # Определяем необходимость использования максимальных параметров
     use_max_params = len(max_buffs) > 0
+    print(f"[DEBUG] Использование max параметров: {use_max_params}")
 
     # Логирование этапа перебора
     with open(log_file, "w", encoding="utf-8") as f:
         f.write("ЭТАП ПЕРЕБОРА\n")
 
+    # Измеряем время основного цикла
+    main_loop_start = time.time()
+    max_params_time = 0
+    standard_loop_time = 0
+    check_time = 0
+    
     with tqdm(desc="Overall progress") as bar:
         for combo in combos:
+            combo_check_start = time.time()
+            
             # Обработка комбинаций с требованием максимизации
             if use_max_params:
+                max_params_start = time.time()
                 adjusted = []
                 user_artifacts_in_combination = set()
                 valid = True
@@ -404,11 +455,13 @@ def optimize_artifact_combinations(
                     if meets_required_buffs_with_tolerance(tb, required_buffs, tolerance=0.02):
                         optimal_combinations.append((adjusted, tb))
 
+                max_params_time += time.time() - max_params_start
                 bar.update(1)
                 total_comb += 1
                 continue  # Пропускаем стандартный перебор
 
             # Стандартный перебор параметров (только если нет max-параметров)
+            standard_start = time.time()
             params_list = []
             for art in combo:
                 if art.is_user_artifact:
@@ -439,7 +492,7 @@ def optimize_artifact_combinations(
                         iteration_counter += 1
                         if iteration_counter >= iteration_limit:
                             print("Достигнут лимит итераций.")
-                            return optimal_combinations
+                            break
                         if not check_and_log(combo, params_list, optimal_combinations, required_buffs):
                             break
                     elif q >= 106 and q < max_quality and p < 15:
@@ -448,7 +501,7 @@ def optimize_artifact_combinations(
                         iteration_counter += 1
                         if iteration_counter >= iteration_limit:
                             print("Достигнут лимит итераций.")
-                            return optimal_combinations
+                            break
                         if not check_and_log(combo, params_list, optimal_combinations, required_buffs):
                             break
                     elif q < max_quality and p == 15:
@@ -456,13 +509,26 @@ def optimize_artifact_combinations(
                         iteration_counter += 1
                         if iteration_counter >= iteration_limit:
                             print("Достигнут лимит итераций.")
-                            return optimal_combinations
+                            break
                         if not check_and_log(combo, params_list, optimal_combinations, required_buffs):
                             break
                 bar.update(1)
-                total_comb +=1
+                total_comb += 1
+                
+                if iteration_counter >= iteration_limit:
+                    break
+            
+            standard_loop_time += time.time() - standard_start
+            check_time += time.time() - combo_check_start
+
+    main_loop_time = time.time() - main_loop_start
+    print(f"[DEBUG] Основной цикл: {main_loop_time:.3f} сек")
+    print(f"[DEBUG] Время max параметров: {max_params_time:.3f} сек")
+    print(f"[DEBUG] Время стандартного цикла: {standard_loop_time:.3f} сек")
+    print(f"[DEBUG] Время проверок: {check_time:.3f} сек")
 
     # Логирование и возврат результатов
+    log_start = time.time()
     with open(log_file, "a", encoding="utf-8") as f:
         f.write("\nВАЛИДНЫЕ СБОРКИ\n")
         for idx, (combo_data, _) in enumerate(optimal_combinations, 1):
@@ -470,19 +536,35 @@ def optimize_artifact_combinations(
             qualities = [art.quality for art in combo_data]
             potentials = [art.potential for art in combo_data]
             f.write(f"{idx}. комбинация №{idx}: {artifacts_names}, {qualities}, {potentials}\n")
+    
+    log_time = time.time() - log_start
+    print(f"[DEBUG] Логирование результатов: {log_time:.3f} сек")
 
+    total_time = time.time() - start_time
+    print(f"[DEBUG] Общее время optimize_artifact_combinations: {total_time:.3f} сек")
     print("Общее количество найденных комбинаций:", len(optimal_combinations))
     return optimal_combinations
 
 def check_debuff_limits(container, max_allowed_debuffs):
+    start_time = time.time()
     try:
         tdb = container.calculate_total_debuffs()
         tdb["Холод"] = sum(a.calculate_debuffs().get("Холод", 0) for a in container.artifacts)
         for db, lim in max_allowed_debuffs.items():
             if tdb.get(db, 0) > lim:
+                total_time = time.time() - start_time
+                if total_time > 0.001:  # Показываем только если время больше 1мс
+                    print(f"[DEBUG] check_debuff_limits: {total_time:.6f} сек (не прошло)")
                 return False
+        
+        total_time = time.time() - start_time
+        if total_time > 0.001:  # Показываем только если время больше 1мс
+            print(f"[DEBUG] check_debuff_limits: {total_time:.6f} сек (прошло)")
         return True
     except:
+        total_time = time.time() - start_time
+        if total_time > 0.001:  # Показываем только если время больше 1мс
+            print(f"[DEBUG] check_debuff_limits: {total_time:.6f} сек (ошибка)")
         return False
 
 def get_counterartifacts_for_debuffs(all_artifacts, debuffs_to_mitigate):
@@ -573,14 +655,23 @@ def find_optimal_combination_with_counterartifact(
     """
     Находит оптимальные комбинации артефактов с учетом контрартефактов.
     """
+    start_time = time.time()
+    print(f"[DEBUG] Начало find_optimal_combination_with_counterartifact: {time.strftime('%H:%M:%S')}")
+    
     # Находим артефакты, которые могут дать нужные баффы
+    find_start = time.time()
     matching_artifacts = find_artifacts_by_buffs(artifacts, required_buffs, max_buffs)
+    find_time = time.time() - find_start
+    print(f"[DEBUG] Поиск подходящих артефактов: {find_time:.3f} сек, найдено: {len(matching_artifacts)}")
     
     found_valid = False
     final_valid = []
     
     def analyze_combinations(current_slots, use_counterartifacts=False):
         """Функция для анализа комбинаций артефактов."""
+        print(f"[DEBUG] Анализ комбинаций для {current_slots} слотов, use_counterartifacts={use_counterartifacts}")
+        analyze_start = time.time()
+        
         combos = optimize_artifact_combinations(
             matching_artifacts,
             required_buffs,
@@ -595,14 +686,19 @@ def find_optimal_combination_with_counterartifact(
             return
         
         # Сортировка комбинаций при наличии max_buffs
+        sort_start = time.time()
         if max_buffs:
             combos = sorted(
                 combos,
                 key=lambda x: sum(x[1].get(b, 0) for b in max_buffs),
                 reverse=True
             )[:10000]
+        sort_time = time.time() - sort_start
+        print(f"[DEBUG] Сортировка комбинаций: {sort_time:.3f} сек")
         
         counterartifacts_cache = {}
+        container_check_time = 0
+        counterartifact_search_time = 0
         
         for combination, buffs in tqdm(combos, desc=f"Анализ {current_slots} слотов"):
             # Создаем контейнер с текущей комбинацией
@@ -611,13 +707,17 @@ def find_optimal_combination_with_counterartifact(
                 c.add_artifact(a)
             
             # Первичная проверка без контрартефактов
+            check_start = time.time()
             if check_debuff_limits(c, max_allowed_debuffs):
                 final_valid.append(c)
                 found_valid = True
+                container_check_time += time.time() - check_start
                 continue
+            container_check_time += time.time() - check_start
             
             # Поиск контрартефактов только если есть свободные слоты и разрешено использование контрартефактов
             if use_counterartifacts and len(combination) < max_slots:
+                counter_start = time.time()
                 tdb = c.calculate_total_debuffs()
                 tdb["Холод"] = sum(a.calculate_debuffs().get("Холод", 0) for a in c.artifacts)
                 to_mitigate = {}
@@ -646,6 +746,13 @@ def find_optimal_combination_with_counterartifact(
                         if check_debuff_limits(c, max_allowed_debuffs):
                             final_valid.append(c)
                             found_valid = True
+                
+                counterartifact_search_time += time.time() - counter_start
+        
+        analyze_time = time.time() - analyze_start
+        print(f"[DEBUG] Анализ {current_slots} слотов: {analyze_time:.3f} сек")
+        print(f"[DEBUG] Время проверки контейнеров: {container_check_time:.3f} сек")
+        print(f"[DEBUG] Время поиска контрартефактов: {counterartifact_search_time:.3f} сек")
     
     if protection < 85:
         # Анализ максимального количества слотов без контрартефактов
@@ -658,6 +765,7 @@ def find_optimal_combination_with_counterartifact(
         analyze_combinations(max_slots, use_counterartifacts=False)
     
     # Выводим общий пул валидных сборок в файл final_valid.txt
+    log_start = time.time()
     with open('final_valid.txt', 'w', encoding="utf-8") as f:
         for idx, c in enumerate(final_valid, 1):
             artifacts_info = []
@@ -670,8 +778,12 @@ def find_optimal_combination_with_counterartifact(
                     f"[{', '.join(qualities)}], [{', '.join(potentials)}]\n")
             f.write(line)
     
+    log_time = time.time() - log_start
+    print(f"[DEBUG] Логирование final_valid: {log_time:.3f} сек")
+    
     if final_valid:
         # Если есть max_buffs, фильтруем по максимальным значениям с учетом приоритета
+        filter_start = time.time()
         if max_buffs:
             # Создаем словарь максимальных значений баффов
             max_buffs_values = {}
@@ -725,6 +837,9 @@ def find_optimal_combination_with_counterartifact(
             if len(unique_containers) == 10:
                 break
         
+        filter_time = time.time() - filter_start
+        print(f"[DEBUG] Фильтрация и сортировка результатов: {filter_time:.3f} сек")
+        
         # Вывод результатов
         print("\nЛучшие комбинации:")
         for idx, cc in enumerate(unique_containers[:10], 1):
@@ -734,9 +849,13 @@ def find_optimal_combination_with_counterartifact(
             print("Суммарные баффы:", {k: round(v, 2) for k, v in cc.calculate_total_buffs().items()})
             print("Суммарные дебаффы:", {k: round(v, 2) for k, v in cc.calculate_total_debuffs().items()})
         
+        total_time = time.time() - start_time
+        print(f"[DEBUG] Общее время find_optimal_combination_with_counterartifact: {total_time:.3f} сек")
         return unique_containers
     
     print("Не найдено подходящих комбинаций даже с контрартефактами.")
+    total_time = time.time() - start_time
+    print(f"[DEBUG] Общее время find_optimal_combination_with_counterartifact: {total_time:.3f} сек")
     return None
 
 # Глобальные переменные
@@ -1341,6 +1460,9 @@ class ArtifactOptimizerApp:
         self.save_user_artifacts()
 
     def start_optimization(self):
+        start_time = time.time()
+        print(f"[DEBUG] Начало start_optimization: {time.strftime('%H:%M:%S')}")
+        
         global protection, max_slots, name, min_quality, max_quality, max_allowed_debuffs
         try:
             
@@ -1370,16 +1492,28 @@ class ArtifactOptimizerApp:
             messagebox.showerror("Ошибка ввода", f"{e}")
             return
 
+        # Измеряем время подготовки данных
+        prep_start = time.time()
         max_buffs = [b for b, v in self.selected_buffs if v.lower() == 'max']
         required_buffs = {b: v for b, v in self.selected_buffs if v.lower() != 'max'}
 
         combined_artifacts = self.artifacts + self.user_artifacts
+        prep_time = time.time() - prep_start
+        print(f"[DEBUG] Подготовка данных: {prep_time:.3f} сек")
+        print(f"[DEBUG] Всего артефактов: {len(combined_artifacts)}")
+        print(f"[DEBUG] Требуемые баффы: {required_buffs}")
+        print(f"[DEBUG] Max баффы: {max_buffs}")
 
+        # Очистка вкладок
+        ui_start = time.time()
         for tab in self.tab_control.tabs():
             self.tab_control.forget(tab)
+        ui_time = time.time() - ui_start
+        print(f"[DEBUG] Очистка UI: {ui_time:.3f} сек")
 
         # Стандартный алгоритм
         print("Используется стандартный алгоритм...")
+        algorithm_start = time.time()
         containers = find_optimal_combination_with_counterartifact(
             combined_artifacts,
             required_buffs,
@@ -1389,22 +1523,50 @@ class ArtifactOptimizerApp:
             max_quality,
             max_buffs
         )
+        algorithm_time = time.time() - algorithm_start
+        print(f"[DEBUG] Время основного алгоритма: {algorithm_time:.3f} сек")
+        
         if not containers:
+            print("[DEBUG] Основной алгоритм не нашел результатов, запускается дополнительный поиск")
             messagebox.showinfo("Результат", "Нет оптимальных комбинаций. Запускается дополнительный перебор.")
+            additional_start = time.time()
             additional_containers = self.additional_search(
                 combined_artifacts, required_buffs, max_allowed_debuffs,
                 max_slots, min_quality, max_quality, max_buffs
             )
+            additional_time = time.time() - additional_start
+            print(f"[DEBUG] Время дополнительного поиска: {additional_time:.3f} сек")
+            
             if additional_containers:
+                display_start = time.time()
                 self.display_result(additional_containers)
+                display_time = time.time() - display_start
+                print(f"[DEBUG] Время отображения результатов: {display_time:.3f} сек")
             else:
+                print("[DEBUG] Дополнительный поиск не нашел результатов")
                 messagebox.showinfo("Результат", "Нет подходящих комбинаций даже после дополнительного перебора.")
             return
+        
+        # Отображение результатов
+        display_start = time.time()
         self.display_result(containers, user_limits=user_limits)
+        display_time = time.time() - display_start
+        print(f"[DEBUG] Время отображения результатов: {display_time:.3f} сек")
+        
+        total_time = time.time() - start_time
+        print(f"[DEBUG] Общее время start_optimization: {total_time:.3f} сек")
 
     def additional_search(self, combined_artifacts, required_buffs, max_allowed_debuffs, max_slots, min_quality, max_quality, max_buffs):
+        start_time = time.time()
+        print(f"[DEBUG] Начало additional_search: {time.strftime('%H:%M:%S')}")
+        
         st_slots = max_slots if protection >= 10 else max_slots - 1
+        print(f"[DEBUG] Используется {st_slots} слотов для дополнительного поиска")
+        
+        find_start = time.time()
         matching_artifacts = find_artifacts_by_buffs(combined_artifacts, required_buffs, max_buffs)
+        find_time = time.time() - find_start
+        print(f"[DEBUG] Поиск подходящих артефактов для дополнительного поиска: {find_time:.3f} сек, найдено: {len(matching_artifacts)}")
 
         def closeness_score(total_buffs, required_buffs):
             score = 0
@@ -1434,11 +1596,18 @@ class ArtifactOptimizerApp:
                         score += 100
             return score
 
+        combo_start = time.time()
         combos = combinations_with_replacement(matching_artifacts, st_slots)
+        combo_time = time.time() - combo_start
+        print(f"[DEBUG] Создание комбинаций для дополнительного поиска: {combo_time:.3f} сек")
+        
         scored_combos = []
+        main_loop_time = 0
+        scoring_time = 0
 
         with tqdm(total=len(list(combinations_with_replacement(matching_artifacts, st_slots))), desc="Дополнительный перебор") as bar:
             for combo in combinations_with_replacement(matching_artifacts, st_slots):
+                loop_start = time.time()
                 params_list = []
                 for art in combo:
                     if art.is_user_artifact:
@@ -1509,15 +1678,30 @@ class ArtifactOptimizerApp:
                         continue
 
                     tb = calculate_total_buffs(adjusted)
+                    score_start = time.time()
                     score = closeness_score(tb, required_buffs)
+                    scoring_time += time.time() - score_start
                     scored_combos.append((score, adjusted))
                     bar.update(1)
+                
+                main_loop_time += time.time() - loop_start
 
+        print(f"[DEBUG] Основной цикл дополнительного поиска: {main_loop_time:.3f} сек")
+        print(f"[DEBUG] Время подсчета очков: {scoring_time:.3f} сек")
+        
+        # Сортировка и фильтрация результатов
+        sort_start = time.time()
         scored_combos.sort(key=lambda x: x[0])
         top_100 = scored_combos[:5000]
+        sort_time = time.time() - sort_start
+        print(f"[DEBUG] Сортировка результатов дополнительного поиска: {sort_time:.3f} сек")
+        
         valid_containers = []
+        container_check_time = 0
+        counterartifact_search_time = 0
 
         for score, combo in tqdm(top_100, desc="Подбор контрартефактов"):
+            check_start = time.time()
             c = Container(name=name, capacity=max_slots, protection=protection)
             for art in combo:
                 c.add_artifact(art)
@@ -1526,6 +1710,7 @@ class ArtifactOptimizerApp:
 
             if check_debuff_limits(c, max_allowed_debuffs):
                 valid_containers.append((score, c))
+                container_check_time += time.time() - check_start
                 continue
 
             exceed = False
@@ -1540,6 +1725,7 @@ class ArtifactOptimizerApp:
                         needed = (eff - lim) / (1 - protection / 100)
                     to_mitigate[db] = needed
             if exceed:
+                counter_start = time.time()
                 cnt = find_counterartifact_for_debuff(c, combined_artifacts, to_mitigate)
                 if cnt and len(c.artifacts) < max_slots:
                     c.add_artifact(cnt)
@@ -1547,8 +1733,15 @@ class ArtifactOptimizerApp:
                     tdb2["Холод"] = sum(a.calculate_debuffs().get("Холод", 0) for a in c.artifacts)
                     if check_debuff_limits(c, max_allowed_debuffs):
                         valid_containers.append((score, c))
+                counterartifact_search_time += time.time() - counter_start
+            
+            container_check_time += time.time() - check_start
+
+        print(f"[DEBUG] Время проверки контейнеров в дополнительном поиске: {container_check_time:.3f} сек")
+        print(f"[DEBUG] Время поиска контрартефактов в дополнительном поиске: {counterartifact_search_time:.3f} сек")
 
         if valid_containers:
+            filter_start = time.time()
             if max_buffs:
                 max_buffs_values = {}
                 for b in max_buffs:
@@ -1578,9 +1771,17 @@ class ArtifactOptimizerApp:
                     unique_containers.append(cc)
                 if len(unique_containers) == 5:
                     break
+            
+            filter_time = time.time() - filter_start
+            print(f"[DEBUG] Фильтрация результатов дополнительного поиска: {filter_time:.3f} сек")
+            
+            total_time = time.time() - start_time
+            print(f"[DEBUG] Общее время additional_search: {total_time:.3f} сек")
             return unique_containers
         else:
             print("Нет подходящих комбинаций даже после дополнительного перебора.\n")
+            total_time = time.time() - start_time
+            print(f"[DEBUG] Общее время additional_search: {total_time:.3f} сек")
             return None
 
     def display_result(self, containers, user_limits):
