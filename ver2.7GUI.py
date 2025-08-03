@@ -7,6 +7,7 @@ from tqdm import tqdm
 import os
 import math
 import time
+import pickle
 
 # Импортируем загрузчик данных STALCRAFT
 try:
@@ -21,6 +22,32 @@ search_counter = 0
 
 # Глобальный кэш для контрартефактов
 counterartifact_cache = {}
+
+def save_counterartifact_cache():
+    """Сохраняет кэш контрартефактов в файл."""
+    try:
+        with open('counterartifact_cache.pkl', 'wb') as f:
+            pickle.dump(counterartifact_cache, f)
+        print(f"[DEBUG] Кэш контрартефактов сохранен: {len(counterartifact_cache)} записей")
+    except Exception as e:
+        print(f"[DEBUG] Ошибка сохранения кэша: {e}")
+
+def load_counterartifact_cache():
+    """Загружает кэш контрартефактов из файла."""
+    global counterartifact_cache
+    try:
+        if os.path.exists('counterartifact_cache.pkl'):
+            with open('counterartifact_cache.pkl', 'rb') as f:
+                counterartifact_cache = pickle.load(f)
+            print(f"[DEBUG] Кэш контрартефактов загружен: {len(counterartifact_cache)} записей")
+            return True
+        else:
+            print("[DEBUG] Файл кэша контрартефактов не найден")
+            return False
+    except Exception as e:
+        print(f"[DEBUG] Ошибка загрузки кэша: {e}")
+        counterartifact_cache = {}
+        return False
 
 # Функция для логирования
 def log_search(stage, data, search_number):
@@ -793,7 +820,6 @@ def find_optimal_combination_with_counterartifact(
                     fast_check_start = time.time()
                     if can_mitigate_debuffs_fast(artifacts, to_mitigate):
                         fast_check_time = time.time() - fast_check_start
-                        print(f"[DEBUG] Быстрая проверка компенсации: {fast_check_time:.6f} сек (возможно)")
                         
                         cache_key = tuple(sorted(to_mitigate.keys()))
                         if cache_key not in counterartifacts_cache:
@@ -940,7 +966,10 @@ protection = 0
 class ArtifactOptimizerApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("ArtifactOptimizer v2.6 by Gagutuun")
+        self.root.title("ArtifactOptimizer v2.7 by Gagutuun")
+
+        # Загружаем кэш контрартефактов при старте
+        load_counterartifact_cache()
 
         self.artifacts = []
         self.user_artifacts = []
@@ -959,6 +988,9 @@ class ArtifactOptimizerApp:
         
         self.create_widgets()  # Создаем интерфейс
         self.load_user_artifacts()  # Загружаем пользовательские артефакты после создания интерфейса
+        
+        # Обновляем информацию о кэше после создания интерфейса
+        self.update_cache_info()
 
     def load_artifact_data(self):
         """Загружает данные артефактов из кэша или предлагает ручную загрузку"""
@@ -1164,6 +1196,26 @@ class ArtifactOptimizerApp:
             s.update(a.base_buffs.keys())
         return sorted(list(s))
 
+    def clear_counterartifact_cache(self):
+        """Очищает кэш контрартефактов."""
+        global counterartifact_cache
+        counterartifact_cache.clear()
+        if os.path.exists('counterartifact_cache.pkl'):
+            os.remove('counterartifact_cache.pkl')
+        self.update_cache_info()
+        messagebox.showinfo("Кэш очищен", "Кэш контрартефактов очищен.")
+
+    def save_counterartifact_cache_manual(self):
+        """Ручное сохранение кэша контрартефактов."""
+        save_counterartifact_cache()
+        self.update_cache_info()
+        messagebox.showinfo("Кэш сохранен", f"Кэш контрартефактов сохранен: {len(counterartifact_cache)} записей")
+
+    def update_cache_info(self):
+        """Обновляет информацию о кэше в интерфейсе."""
+        if hasattr(self, 'cache_info_label'):
+            self.cache_info_label.config(text=f"Кэш контрартефактов: {len(counterartifact_cache)} записей")
+
     def create_widgets(self):
         buff_frame = ttk.LabelFrame(self.root, text="Выбор баффов")
         buff_frame.grid(row=0, column=0, padx=10, pady=10, sticky="ew")
@@ -1172,6 +1224,16 @@ class ArtifactOptimizerApp:
         if STALCRAFT_LOADER_AVAILABLE:
             check_updates_button = ttk.Button(buff_frame, text="Проверить обновления", command=self.check_for_updates)
             check_updates_button.grid(row=0, column=6, padx=5, pady=5)
+
+        # Добавляем кнопки для управления кэшем
+        cache_frame = ttk.Frame(buff_frame)
+        cache_frame.grid(row=0, column=7, padx=5, pady=5)
+        
+        clear_cache_button = ttk.Button(cache_frame, text="Очистить кэш", command=self.clear_counterartifact_cache)
+        clear_cache_button.pack(side=tk.LEFT, padx=2)
+        
+        save_cache_button = ttk.Button(cache_frame, text="Сохранить кэш", command=self.save_counterartifact_cache_manual)
+        save_cache_button.pack(side=tk.LEFT, padx=2)
 
         ttk.Label(buff_frame, text="Бафф:").grid(row=0, column=0, padx=5, pady=5, sticky="e")
         self.buff_combobox = ttk.Combobox(buff_frame, values=self.buffs)
@@ -1189,6 +1251,11 @@ class ArtifactOptimizerApp:
 
         self.buff_listbox = tk.Listbox(buff_frame, height=5)
         self.buff_listbox.grid(row=1, column=0, columnspan=8, padx=5, pady=5, sticky="ew")
+
+        # Добавляем информацию о кэше
+        cache_info_label = ttk.Label(buff_frame, text=f"Кэш контрартефактов: {len(counterartifact_cache)} записей")
+        cache_info_label.grid(row=2, column=0, columnspan=8, padx=5, pady=2)
+        self.cache_info_label = cache_info_label  # Сохраняем ссылку для обновления
 
         container_frame = ttk.LabelFrame(self.root, text="Параметры контейнера")
         container_frame.grid(row=1, column=0, padx=10, pady=10, sticky="ew")
@@ -1631,6 +1698,10 @@ class ArtifactOptimizerApp:
         
         total_time = time.time() - start_time
         print(f"[DEBUG] Общее время start_optimization: {total_time:.3f} сек")
+        
+        # Сохраняем кэш контрартефактов после завершения поиска
+        save_counterartifact_cache()
+        self.update_cache_info()
 
     def additional_search(self, combined_artifacts, required_buffs, max_allowed_debuffs, max_slots, min_quality, max_quality, max_buffs):
         start_time = time.time()
