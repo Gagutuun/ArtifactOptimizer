@@ -620,9 +620,6 @@ def find_counterartifact_for_debuff(container, all_artifacts, debuffs_to_mitigat
     
     # Проверяем кэш
     if cache_key in counterartifact_cache:
-        print(f"[DEBUG] Найден в кэше контрартефакт для {len(debuffs_to_mitigate)} дебаффов")
-        cache_time = time.time() - start_time
-        print(f"[DEBUG] Время поиска в кэше: {cache_time:.6f} сек")
         return counterartifact_cache[cache_key]
     
     # Получаем список контрартефактов для дебаффов сборки
@@ -717,10 +714,8 @@ def find_counterartifact_for_debuff(container, all_artifacts, debuffs_to_mitigat
     # Сохраняем результат в кэш
     if best_artifact:
         counterartifact_cache[cache_key] = best_artifact
-        print(f"[DEBUG] Контрартефакт найден и сохранен в кэш")
     else:
         counterartifact_cache[cache_key] = None
-        print(f"[DEBUG] Контрартефакт не найден, сохранен None в кэш")
     
     total_time = time.time() - start_time
     print(f"[DEBUG] Общее время find_counterartifact_for_debuff: {total_time:.6f} сек")
